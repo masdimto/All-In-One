@@ -13,22 +13,23 @@ namespace ReworkSkeletron
     public class ReworkSkeletron : TerrariaPlugin
     {
         public override string Name => "ReworkSkeletron";
-        public override Version Version => new Version(1, 2, 0);
+        public override Version Version => new Version(2, 1, 0);
         public override string Author => "Custom";
-        public override string Description => "Multi-phase expressive Skeletron rework with smooth velocity sync.";
+        public override string Description => "Skeletron rework with Skeletron Arena, Golf Clap, Spin Hands, Ritual, and Phase 3.";
 
         public ReworkSkeletron(Main game) : base(game) { }
 
-        private const int SyncIntervalTicks = 2; // Sama seperti ReworkQueenBee agar visual & hitbox sinkron
+        private const int SyncIntervalTicks = 2;
+        private const float ArenaHalfWidth = 300f;
+        private const float ArenaHalfHeight = 190f;
 
         private enum BossState
         {
             Phase1_SoloHead,
             Transition_Awakening,
             Phase2_Normal,
-            Phase2_ClappingSlam,
-            Phase2_PincerCage,
-            Phase2_HeadToss,
+            Phase2_Arena,
+            Phase2_GolfClap,
             Ritual_Revive,
             Phase3_Normal,
             Phase3_FakeOutDash,
@@ -40,23 +41,14 @@ namespace ReworkSkeletron
         private int _stateTimer = 0;
         private bool _hasAwakened = false;
         private bool _hasRevivedHand = false;
+        private bool _wasSpinning = false;
 
-        private int _globalCooldown = 180;
-        private int _clapCooldown = 0;
-        private int _pincerCooldown = 0;
+        private int _phase2Cooldown = 240;
         private int _phase3Cooldown = 240;
 
-        private float _prevHeadAi1 = 0f;
-        private bool _useHeadsUpText = false;
-
         private Vector2 _anchorPos = Vector2.Zero;
-        private Vector2 _aimDir = Vector2.UnitX;
-        private Vector2 _handAStart = Vector2.Zero;
-        private Vector2 _handBStart = Vector2.Zero;
-        private Vector2 _handTargetPos = Vector2.Zero;
+        private Vector2 _arenaCenter = Vector2.Zero;
         private int _targetPlayerIndex = -1;
-        private int _tossHandA = -1;
-        private int _tossHandB = -1;
 
         private readonly Random _rand = new Random();
 
@@ -89,13 +81,9 @@ namespace ReworkSkeletron
             _stateTimer = 0;
             _hasAwakened = false;
             _hasRevivedHand = false;
-            _globalCooldown = 180;
-            _clapCooldown = 0;
-            _pincerCooldown = 0;
+            _wasSpinning = false;
+            _phase2Cooldown = 240;
             _phase3Cooldown = 240;
-            _prevHeadAi1 = 0f;
-            _tossHandA = -1;
-            _tossHandB = -1;
         }
 
         private void OnGameUpdate(EventArgs args)
@@ -110,8 +98,8 @@ namespace ReworkSkeletron
                         _state = BossState.Phase1_SoloHead;
                         _hasAwakened = false;
                         _hasRevivedHand = false;
+                        _wasSpinning = false;
                         _stateTimer = 0;
-                        _prevHeadAi1 = Main.npc[i].ai[1];
                         break;
                     }
                 }
@@ -121,9 +109,7 @@ namespace ReworkSkeletron
             NPC head = Main.npc[_headIndex];
             List<NPC> hands = GetActiveHands(_headIndex);
 
-            if (_globalCooldown > 0) _globalCooldown--;
-            if (_clapCooldown > 0) _clapCooldown--;
-            if (_pincerCooldown > 0) _pincerCooldown--;
+            if (_phase2Cooldown > 0) _phase2Cooldown--;
             if (_phase3Cooldown > 0) _phase3Cooldown--;
 
             // Transisi HP 80%: Doodle Awakening
@@ -140,6 +126,7 @@ namespace ReworkSkeletron
                 head.ai[2] = 0f;
                 head.rotation = 0f;
                 head.velocity = Vector2.Zero;
+                EnforceHandCount(head, 2);
             }
 
             // Transisi Ritual (1x saat tangan sisa 1)
@@ -147,6 +134,7 @@ namespace ReworkSkeletron
                 _state != BossState.Transition_Awakening && _state != BossState.Ritual_Revive)
             {
                 _hasRevivedHand = true;
+                _wasSpinning = false;
                 _state = BossState.Ritual_Revive;
                 _stateTimer = 0;
                 _anchorPos = head.Center;
@@ -163,6 +151,7 @@ namespace ReworkSkeletron
                 _state != BossState.Phase3_FakeOutDash &&
                 _state != BossState.Phase3_SneezeBarrage)
             {
+                _wasSpinning = false;
                 _state = BossState.Phase3_Normal;
                 _stateTimer = 0;
                 _phase3Cooldown = 240;
@@ -175,9 +164,8 @@ namespace ReworkSkeletron
                 case BossState.Phase1_SoloHead: HandlePhase1SoloHead(head, hands); break;
                 case BossState.Transition_Awakening: HandleDoodleAwakening(head, hands); break;
                 case BossState.Phase2_Normal: HandlePhase2Normal(head, hands); break;
-                case BossState.Phase2_ClappingSlam: HandleClappingSlam(head, hands); break;
-                case BossState.Phase2_PincerCage: HandlePincerCage(head, hands); break;
-                case BossState.Phase2_HeadToss: HandleHeadToss(head, hands); break;
+                case BossState.Phase2_Arena: HandleSkeletronArena(head, hands); break;
+                case BossState.Phase2_GolfClap: HandleGolfClap(head, hands); break;
                 case BossState.Ritual_Revive: HandleRitualRevive(head, hands); break;
                 case BossState.Phase3_Normal: HandlePhase3Normal(head); break;
                 case BossState.Phase3_FakeOutDash: HandleFakeOutDash(head); break;
@@ -187,10 +175,16 @@ namespace ReworkSkeletron
 
         private void RestoreVanillaAI(NPC head, List<NPC> hands)
         {
+            head.dontTakeDamage = false;
             head.aiStyle = 11;
             head.rotation = 0f;
-            foreach (var h in hands)
-                h.aiStyle = 12;
+            for (int i = 0; i < hands.Count; i++)
+            {
+                hands[i].dontTakeDamage = false;
+                hands[i].aiStyle = 12;
+                hands[i].ai[0] = (i % 2 == 0) ? -1f : 1f;
+                hands[i].ai[1] = head.whoAmI;
+            }
         }
 
         private void HandlePhase1SoloHead(NPC head, List<NPC> hands)
@@ -210,9 +204,9 @@ namespace ReworkSkeletron
             _stateTimer++;
             head.aiStyle = -1;
             head.ai[0] = 0f;
-            head.ai[1] = 0f; // Hentikan status spin di client
+            head.ai[1] = 0f;
             head.ai[2] = 0f;
-            head.rotation = 0f; // Pastikan tidak ada sisa putaran
+            head.rotation = 0f;
             head.velocity = Vector2.Zero;
 
             if (_stateTimer < 126)
@@ -242,7 +236,6 @@ namespace ReworkSkeletron
             else if (_stateTimer <= 126)
             {
                 head.velocity = (_anchorPos - head.Center) * 0.5f;
-                head.rotation = 0f;
             }
             else if (_stateTimer <= 190)
             {
@@ -256,7 +249,7 @@ namespace ReworkSkeletron
                     NPC hand = hands[i];
                     hand.aiStyle = -1;
                     hand.dontTakeDamage = false;
-                    float side = (i == 0) ? -1f : 1f;
+                    float side = (i % 2 == 0) ? -1f : 1f;
                     float waveY = (float)Math.Sin(waveProgress * MathHelper.TwoPi * 3f) * 35f;
                     Vector2 desiredHandPos = head.Center + new Vector2(side * 165f, -30f + waveY);
                     hand.velocity = (desiredHandPos - hand.Center) * 0.4f;
@@ -265,265 +258,224 @@ namespace ReworkSkeletron
             }
             else
             {
-                head.dontTakeDamage = false;
                 head.ai[0] = 0f;
                 head.ai[1] = 0f;
                 head.ai[2] = 0f;
                 head.rotation = 0f;
-                RestoreVanillaAI(head, hands);
+                EnforceHandCount(head, 2);
+                RestoreVanillaAI(head, GetActiveHands(_headIndex));
                 _state = BossState.Phase2_Normal;
                 _stateTimer = 0;
-                _globalCooldown = 180;
-                _prevHeadAi1 = 0f;
+                _phase2Cooldown = 240;
             }
 
             SyncNPC(head.whoAmI);
         }
         private void HandlePhase2Normal(NPC head, List<NPC> hands)
         {
-            if (hands.Count < 2)
+            // 1. Jika kepala sedang spin (head.ai[1] == 1f) & 2 tangan masih ada -> tangan ikut memutar lurus!
+            if (hands.Count >= 2 && head.ai[1] == 1f)
             {
-                _prevHeadAi1 = head.ai[1];
+                _wasSpinning = true;
+                float radius = 175f;
+                float spinSpeed = 0.14f;
+                float angle = Main.GameUpdateCount * spinSpeed;
+
+                for (int i = 0; i < 2; i++)
+                {
+                    NPC hand = hands[i];
+                    hand.aiStyle = -1;
+                    float handAngle = angle + (i * MathHelper.Pi);
+                    Vector2 offset = new Vector2((float)Math.Cos(handAngle), (float)Math.Sin(handAngle)) * radius;
+                    Vector2 desiredPos = head.Center + offset;
+
+                    hand.velocity = (desiredPos - hand.Center) * 0.55f;
+                    hand.rotation = handAngle;
+                    SyncNPC(hand.whoAmI);
+                }
                 return;
             }
+
+            // 2. Begitu kepala selesai spin, langsung kembalikan tangan ke AI vanilla
+            if (_wasSpinning)
+            {
+                _wasSpinning = false;
+                RestoreVanillaAI(head, hands);
+            }
+
+            // 3. Logika pemicu Skeletron Arena (tetap jalan saat tidak sedang spin)
+            if (hands.Count < 2 || _phase2Cooldown > 0) return;
 
             int targetIdx = GetClosestPlayerIndex(head.Center);
-            if (targetIdx == -1)
-            {
-                _prevHeadAi1 = head.ai[1];
-                return;
-            }
+            if (targetIdx == -1) return;
 
-            // Prioritas: Tepat saat kepala mau mulai Spin -> Head Toss (tanpa cooldown)
-            if (head.ai[1] == 1f && _prevHeadAi1 != 1f)
-            {
-                _prevHeadAi1 = 1f;
-                _targetPlayerIndex = targetIdx;
-                _state = BossState.Phase2_HeadToss;
-                _stateTimer = 0;
-                _anchorPos = head.Center;
-
-                _tossHandA = hands[0].whoAmI;
-                _tossHandB = hands[1].whoAmI;
-                _handAStart = hands[0].Center;
-                _handTargetPos = FindGroundBelow(hands[0].Center, 600f);
-
-                head.aiStyle = -1;
-                hands[0].aiStyle = -1;
-                hands[1].aiStyle = -1;
-
-                string text = _useHeadsUpText ? "HEADS UP!" : "CATCH THIS!";
-                _useHeadsUpText = !_useHeadsUpText;
-                SendCombatText(head.Center, text, Color.Orange);
-                return;
-            }
-
-            _prevHeadAi1 = head.ai[1];
-
-            if (_globalCooldown > 0) return;
-
-            List<BossState> availableMoves = new List<BossState>();
-            if (_clapCooldown <= 0) availableMoves.Add(BossState.Phase2_ClappingSlam);
-            if (_pincerCooldown <= 0) availableMoves.Add(BossState.Phase2_PincerCage);
-            if (availableMoves.Count == 0) return;
-
-            BossState chosen = availableMoves[_rand.Next(availableMoves.Count)];
             _targetPlayerIndex = targetIdx;
-            _state = chosen;
+            _arenaCenter = Main.player[targetIdx].Center;
+            _state = BossState.Phase2_Arena;
             _stateTimer = 0;
-            _anchorPos = head.Center;
-            _handAStart = hands[0].Center;
-            _handBStart = hands[1].Center;
+
+            head.dontTakeDamage = true;
+            head.aiStyle = -1;
+            head.velocity = Vector2.Zero;
+            hands[0].dontTakeDamage = true;
+            hands[1].dontTakeDamage = true;
             hands[0].aiStyle = -1;
             hands[1].aiStyle = -1;
+
+            SendCombatText(head.Center, "WELCOME TO MY ARENA!", Color.Orange);
+            SyncNPC(head.whoAmI, true);
         }
 
-        private void HandleClappingSlam(NPC head, List<NPC> hands)
+        // Skeletron Arena: Tarik pemain ke kotak -> hujan tulang non-homing lurus ke bawah -> lanjut Golf Clap
+        private void HandleSkeletronArena(NPC head, List<NPC> hands)
         {
-            if (hands.Count < 2 || !IsValidPlayer(_targetPlayerIndex))
+            if (hands.Count < 2)
             {
-                EndPhase2Move(BossState.Phase2_ClappingSlam, head, hands);
+                RestoreVanillaAI(head, hands);
+                _state = BossState.Phase2_Normal;
+                _phase2Cooldown = 360;
                 return;
             }
 
             _stateTimer++;
-            Player target = Main.player[_targetPlayerIndex];
-            NPC leftHand = hands[0];
-            NPC rightHand = hands[1];
-            leftHand.aiStyle = -1;
-            rightHand.aiStyle = -1;
 
-            // Tick 1-50: Langsung menuju & terus mengikuti kanan-kiri pemain dengan jarak tetap (320px)
-            if (_stateTimer <= 50)
+            Vector2 headSpot = _arenaCenter + new Vector2(0f, -ArenaHalfHeight - 95f);
+            Vector2 leftCorner = _arenaCenter + new Vector2(-ArenaHalfWidth, -ArenaHalfHeight);
+            Vector2 rightCorner = _arenaCenter + new Vector2(ArenaHalfWidth, -ArenaHalfHeight);
+
+            head.aiStyle = -1;
+            head.velocity = (headSpot - head.Center) * 0.35f;
+            head.rotation = 0f;
+
+            hands[0].aiStyle = -1;
+            hands[1].aiStyle = -1;
+            hands[0].velocity = (leftCorner - hands[0].Center) * 0.35f;
+            hands[1].velocity = (rightCorner - hands[1].Center) * 0.35f;
+
+            if (_stateTimer == 1)
             {
-                Vector2 desiredL = target.Center + new Vector2(-320f, 0f);
-                Vector2 desiredR = target.Center + new Vector2(320f, 0f);
-                leftHand.velocity = (desiredL - leftHand.Center) * 0.38f;
-                rightHand.velocity = (desiredR - rightHand.Center) * 0.38f;
-
-                // Kunci posisi pemain tepat di akhir wind-up untuk titik jepit
-                if (_stateTimer == 50)
+                for (int i = 0; i < Main.maxPlayers; i++)
                 {
-                    _handAStart = leftHand.Center;
-                    _handBStart = rightHand.Center;
-                    _anchorPos = target.Center;
+                    if (!IsValidPlayer(i)) continue;
+                    Player p = Main.player[i];
+                    p.Teleport(_arenaCenter, 1);
+                    NetMessage.SendData((int)PacketTypes.Teleport, -1, -1, null, 0, i, _arenaCenter.X, _arenaCenter.Y, 1);
                 }
             }
-            // Tick 51-65: Menepuk cepat ke titik jepit terakhir
-            else if (_stateTimer <= 65)
+
+            float minX = _arenaCenter.X - ArenaHalfWidth + 18f;
+            float maxX = _arenaCenter.X + ArenaHalfWidth - 18f;
+            float minY = _arenaCenter.Y - ArenaHalfHeight + 24f;
+            float maxY = _arenaCenter.Y + ArenaHalfHeight - 24f;
+
+            for (int i = 0; i < Main.maxPlayers; i++)
             {
-                float p = (_stateTimer - 50) / 15f;
-                Vector2 desiredL = Vector2.Lerp(_handAStart, _anchorPos + new Vector2(-20f, 0f), p);
-                Vector2 desiredR = Vector2.Lerp(_handBStart, _anchorPos + new Vector2(20f, 0f), p);
-                leftHand.velocity = (desiredL - leftHand.Center) * 0.65f;
-                rightHand.velocity = (desiredR - rightHand.Center) * 0.65f;
-            }
-            else if (_stateTimer > 85)
-            {
-                EndPhase2Move(BossState.Phase2_ClappingSlam, head, hands);
-                return;
-            }
+                if (!IsValidPlayer(i)) continue;
+                Player p = Main.player[i];
+                float clampedX = MathHelper.Clamp(p.Center.X, minX, maxX);
+                float clampedY = MathHelper.Clamp(p.Center.Y, minY, maxY);
 
-            SyncNPC(leftHand.whoAmI);
-            SyncNPC(rightHand.whoAmI);
-        }
-
-        private void HandlePincerCage(NPC head, List<NPC> hands)
-        {
-            if (hands.Count < 2 || !IsValidPlayer(_targetPlayerIndex))
-            {
-                EndPhase2Move(BossState.Phase2_PincerCage, head, hands);
-                return;
-            }
-
-            _stateTimer++;
-            Player target = Main.player[_targetPlayerIndex];
-            NPC topHand = hands[0];
-            NPC bottomHand = hands[1];
-            topHand.aiStyle = -1;
-            bottomHand.aiStyle = -1;
-
-            // Tick 1-50: Langsung menuju & terus mengikuti atas-bawah pemain dengan jarak tetap (300px)
-            if (_stateTimer <= 50)
-            {
-                Vector2 desiredT = target.Center + new Vector2(0f, -300f);
-                Vector2 desiredB = target.Center + new Vector2(0f, 300f);
-                topHand.velocity = (desiredT - topHand.Center) * 0.38f;
-                bottomHand.velocity = (desiredB - bottomHand.Center) * 0.38f;
-
-                // Kunci posisi pemain tepat di akhir wind-up untuk titik jepit
-                if (_stateTimer == 50)
+                if (p.Center.X < minX || p.Center.X > maxX || p.Center.Y < minY || p.Center.Y > maxY)
                 {
-                    _handAStart = topHand.Center;
-                    _handBStart = bottomHand.Center;
-                    _anchorPos = target.Center;
+                    p.Teleport(new Vector2(clampedX, clampedY), 1);
+                    NetMessage.SendData((int)PacketTypes.Teleport, -1, -1, null, 0, i, clampedX, clampedY, 1);
                 }
             }
-            // Tick 51-65: Menjepit cepat ke titik jepit terakhir
-            else if (_stateTimer <= 65)
+
+            if (_stateTimer >= 45 && _stateTimer <= 315 && (_stateTimer - 45) % 18 == 0)
             {
-                float p = (_stateTimer - 50) / 15f;
-                Vector2 desiredT = Vector2.Lerp(_handAStart, _anchorPos + new Vector2(0f, -20f), p);
-                Vector2 desiredB = Vector2.Lerp(_handBStart, _anchorPos + new Vector2(0f, 20f), p);
-                topHand.velocity = (desiredT - topHand.Center) * 0.65f;
-                bottomHand.velocity = (desiredB - bottomHand.Center) * 0.65f;
-            }
-            else if (_stateTimer > 85)
-            {
-                EndPhase2Move(BossState.Phase2_PincerCage, head, hands);
-                return;
+                int dropCount = 3;
+                float gapIndex = _rand.Next(dropCount + 1);
+                for (int d = 0; d < dropCount; d++)
+                {
+                    float xPos = _arenaCenter.X - ArenaHalfWidth + 55f + (float)_rand.NextDouble() * (ArenaHalfWidth * 2f - 110f);
+                    if (Math.Abs(d - gapIndex) < 0.1f) continue;
+
+                    Vector2 spawnPos = new Vector2(xPos, _arenaCenter.Y - ArenaHalfHeight - 10f);
+                    Vector2 vel = new Vector2(0f, 6.8f); // Lurus ke bawah, 100% non-homing
+                    int projIdx = Projectile.NewProjectile(null, spawnPos, vel, ProjectileID.SkeletonBone, 18, 1f, Main.myPlayer);
+                    if (projIdx >= 0 && projIdx < Main.maxProjectiles)
+                    {
+                        Projectile proj = Main.projectile[projIdx];
+                        proj.hostile = true;
+                        proj.friendly = false;
+                        proj.aiStyle = 0;
+                        NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, projIdx);
+                    }
+                }
             }
 
-            SyncNPC(topHand.whoAmI);
-            SyncNPC(bottomHand.whoAmI);
+            if (_stateTimer >= 340)
+            {
+                _state = BossState.Phase2_GolfClap;
+                _stateTimer = 0;
+                head.dontTakeDamage = false;
+                hands[0].dontTakeDamage = false;
+                hands[1].dontTakeDamage = false;
+                SendCombatText(head.Center, "NOT BAD...", Color.LightGoldenrodYellow);
+                SyncNPC(head.whoAmI, true);
+            }
+
+            SyncNPC(head.whoAmI);
+            SyncNPC(hands[0].whoAmI);
+            SyncNPC(hands[1].whoAmI);
         }
 
-        private void HandleHeadToss(NPC head, List<NPC> hands)
+        // Animasi penutup setelah arena: tepuk tangan pelan 3x mengejek
+        private void HandleGolfClap(NPC head, List<NPC> hands)
         {
-            if (_tossHandA == -1 || _tossHandB == -1 ||
-                !Main.npc[_tossHandA].active || !Main.npc[_tossHandB].active ||
-                !IsValidPlayer(_targetPlayerIndex))
+            if (hands.Count < 2)
             {
-                EndPhase2Move(BossState.Phase2_HeadToss, head, hands);
+                RestoreVanillaAI(head, hands);
+                _state = BossState.Phase2_Normal;
+                _phase2Cooldown = 360;
                 return;
             }
 
             _stateTimer++;
             head.aiStyle = -1;
-            NPC handA = Main.npc[_tossHandA];
-            NPC handB = Main.npc[_tossHandB];
-            handA.aiStyle = -1;
-            handB.aiStyle = -1;
-            Player target = Main.player[_targetPlayerIndex];
+            head.velocity = Vector2.Zero;
+            head.rotation = 0f;
 
-            handA.velocity = (_handTargetPos - handA.Center) * 0.25f;
-            SyncNPC(handA.whoAmI);
+            NPC leftHand = hands[0];
+            NPC rightHand = hands[1];
+            leftHand.aiStyle = -1;
+            rightHand.aiStyle = -1;
 
-            if (_stateTimer <= 36)
+            Vector2 clapCenter = head.Center + new Vector2(0f, 95f);
+
+            if (_stateTimer <= 20)
             {
-                if (_stateTimer <= 27)
+                Vector2 desiredL = clapCenter + new Vector2(-75f, 0f);
+                Vector2 desiredR = clapCenter + new Vector2(75f, 0f);
+                leftHand.velocity = (desiredL - leftHand.Center) * 0.35f;
+                rightHand.velocity = (desiredR - rightHand.Center) * 0.35f;
+            }
+            else if (_stateTimer <= 80)
+            {
+                float clapWave = (float)Math.Abs(Math.Sin((_stateTimer - 20) * MathHelper.Pi / 20f));
+                float offsetX = MathHelper.Lerp(28f, 75f, clapWave);
+
+                Vector2 desiredL = clapCenter + new Vector2(-offsetX, 0f);
+                Vector2 desiredR = clapCenter + new Vector2(offsetX, 0f);
+                leftHand.velocity = (desiredL - leftHand.Center) * 0.45f;
+                rightHand.velocity = (desiredR - rightHand.Center) * 0.45f;
+
+                if (_stateTimer == 40 || _stateTimer == 60 || _stateTimer == 80)
                 {
-                    Vector2 toPlayer = target.Center - _anchorPos;
-                    if (toPlayer != Vector2.Zero)
-                        _aimDir = Vector2.Normalize(toPlayer);
+                    SendCombatText(clapCenter, "CLAP!", Color.White);
                 }
-
-                float progress = _stateTimer / 36f;
-                float pullBackDist = MathHelper.Lerp(0f, 70f, progress);
-                Vector2 desiredHeadPos = _anchorPos - (_aimDir * pullBackDist);
-                Vector2 desiredHandBPos = desiredHeadPos - (_aimDir * 48f);
-
-                head.velocity = (desiredHeadPos - head.Center) * 0.45f;
-                handB.velocity = (desiredHandBPos - handB.Center) * 0.45f;
-
-                if (_stateTimer == 36)
-                {
-                    _handBStart = head.Center;
-                    head.velocity = _aimDir * 22f;
-                }
-
-                SyncNPC(head.whoAmI);
-                SyncNPC(handB.whoAmI);
             }
-            else if (_stateTimer <= 46)
+            else if (_stateTimer >= 95)
             {
-                float p = (_stateTimer - 36) / 10f;
-                Vector2 desiredHandBPos = Vector2.Lerp(_handBStart - (_aimDir * 48f), _handBStart + (_aimDir * 85f), p);
-                handB.velocity = (desiredHandBPos - handB.Center) * 0.55f;
-                head.rotation += 0.45f;
-                SyncNPC(head.whoAmI);
-                SyncNPC(handB.whoAmI);
+                RestoreVanillaAI(head, hands);
+                _state = BossState.Phase2_Normal;
+                _stateTimer = 0;
             }
-            else if (_stateTimer <= 75)
-            {
-                head.rotation += 0.45f;
-                handB.velocity *= 0.85f;
-                SyncNPC(handB.whoAmI);
-                SyncNPC(head.whoAmI);
-            }
-            else
-            {
-                head.velocity *= 0.4f;
-                EndPhase2Move(BossState.Phase2_HeadToss, head, hands);
-            }
-        }
 
-        private void EndPhase2Move(BossState finishedMove, NPC head, List<NPC> hands)
-        {
-            RestoreVanillaAI(head, hands);
-            _state = BossState.Phase2_Normal;
-            _stateTimer = 0;
-
-            if (finishedMove == BossState.Phase2_ClappingSlam)
-            {
-                _clapCooldown = 480;
-                _globalCooldown = 240;
-            }
-            else if (finishedMove == BossState.Phase2_PincerCage)
-            {
-                _pincerCooldown = 480;
-                _globalCooldown = 240;
-            }
+            SyncNPC(head.whoAmI);
+            SyncNPC(leftHand.whoAmI);
+            SyncNPC(rightHand.whoAmI);
         }
 
         private void HandleRitualRevive(NPC head, List<NPC> hands)
@@ -547,27 +499,22 @@ namespace ReworkSkeletron
             {
                 SendCombatText(head.Center, "AWAKEN!", Color.Violet);
 
-                float newSide = hands.Count >= 1 ? (hands[0].ai[0] < 0f ? 1f : -1f) : -1f;
-                int newHandIdx = NPC.NewNPC(null, (int)head.Center.X + (int)(newSide * 150), (int)head.Center.Y, NPCID.SkeletronHand);
-                if (newHandIdx >= 0 && newHandIdx < Main.maxNPCs)
+                EnforceHandCount(head, 2);
+                List<NPC> updatedHands = GetActiveHands(_headIndex);
+                foreach (var h in updatedHands)
                 {
-                    NPC newHand = Main.npc[newHandIdx];
-                    newHand.ai[0] = newSide;
-                    newHand.ai[1] = head.whoAmI;
-                    newHand.life = newHand.lifeMax / 2;
-                    SyncNPC(newHandIdx);
+                    if (h.life > h.lifeMax / 2)
+                        h.life = h.lifeMax / 2;
                 }
 
                 SpawnDungeonMinion(head.Center + new Vector2(-180, -40), NPCID.AngryBones);
                 SpawnDungeonMinion(head.Center + new Vector2(180, -40), NPCID.DarkCaster);
                 SpawnDungeonMinion(head.Center + new Vector2(0, -160), NPCID.CursedSkull);
 
-                head.dontTakeDamage = false;
-                RestoreVanillaAI(head, GetActiveHands(_headIndex));
+                RestoreVanillaAI(head, updatedHands);
                 _state = BossState.Phase2_Normal;
                 _stateTimer = 0;
-                _globalCooldown = 240;
-                _prevHeadAi1 = head.ai[1];
+                _phase2Cooldown = 300;
             }
 
             SyncNPC(head.whoAmI);
@@ -575,10 +522,7 @@ namespace ReworkSkeletron
 
         private void HandlePhase3Normal(NPC head)
         {
-            if (_phase3Cooldown > 0) return;
-
-            // Jangan jalankan animasi spesial (termasuk Bersin) saat kepala sedang rotasi/spin
-            if (head.ai[1] == 1f) return;
+            if (_phase3Cooldown > 0 || head.ai[1] == 1f) return;
 
             int targetIdx = GetClosestPlayerIndex(head.Center);
             if (targetIdx == -1) return;
@@ -588,7 +532,6 @@ namespace ReworkSkeletron
             _anchorPos = head.Center;
             head.aiStyle = -1;
 
-            // 35% Fake-Out Dash, 65% Sneeze Barrage
             if (_rand.Next(100) < 35)
             {
                 _state = BossState.Phase3_FakeOutDash;
@@ -623,6 +566,7 @@ namespace ReworkSkeletron
                     Vector2 dir = target.Center - head.Center;
                     if (dir != Vector2.Zero) dir.Normalize();
                     head.velocity = dir * 24f;
+                    SyncNPC(head.whoAmI, true);
                 }
             }
             else if (_stateTimer > 78)
@@ -630,7 +574,8 @@ namespace ReworkSkeletron
                 head.velocity *= 0.4f;
                 head.aiStyle = 11;
                 _state = BossState.Phase3_Normal;
-                _phase3Cooldown = 540; // 9 detik cooldown
+                _phase3Cooldown = 540;
+                SyncNPC(head.whoAmI, true);
             }
 
             SyncNPC(head.whoAmI);
@@ -660,32 +605,71 @@ namespace ReworkSkeletron
             {
                 head.Center = _anchorPos;
                 SendCombatText(head.Center, "ACHOO!", Color.White);
-
                 Vector2 dir = target.Center - head.Center;
                 if (dir == Vector2.Zero) dir = Vector2.UnitX;
                 dir.Normalize();
                 head.velocity = -dir * 6f;
 
-                for (int i = 0; i < 10; i++)
-                {
-                    float spread = MathHelper.ToRadians((float)(_rand.NextDouble() * 50.0 - 25.0));
-                    Vector2 boneVel = dir.RotatedBy(spread) * (float)(8.5 + _rand.NextDouble() * 5.0);
-                    int projIdx = Projectile.NewProjectile(null, head.Center, boneVel, ProjectileID.SkeletonBone, 18, 2f, Main.myPlayer);
-                    if (projIdx >= 0 && projIdx < Main.maxProjectiles)
-                    {
-                        Projectile p = Main.projectile[projIdx];
-                        p.hostile = true;
-                        p.friendly = false;
-                        NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, projIdx);
-                    }
-                }
-                SyncNPC(head.whoAmI);
+                FireBoneFan(head.Center, target.Center, 10, 50f, 11f, 18);
+                SyncNPC(head.whoAmI, true);
             }
             else if (_stateTimer >= 120)
             {
                 head.aiStyle = 11;
                 _state = BossState.Phase3_Normal;
-                _phase3Cooldown = 360; // 6 detik
+                _phase3Cooldown = 360;
+            }
+        }
+
+        private void FireBoneFan(Vector2 origin, Vector2 targetPos, int count, float totalSpreadDeg, float speed, int damage)
+        {
+            Vector2 baseDir = targetPos - origin;
+            if (baseDir == Vector2.Zero) baseDir = Vector2.UnitX;
+            baseDir.Normalize();
+
+            float startAngle = -totalSpreadDeg / 2f;
+            float step = count > 1 ? totalSpreadDeg / (count - 1) : 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                float angleRad = MathHelper.ToRadians(startAngle + step * i);
+                Vector2 vel = baseDir.RotatedBy(angleRad) * speed;
+                int projIdx = Projectile.NewProjectile(null, origin, vel, ProjectileID.SkeletonBone, damage, 2f, Main.myPlayer);
+                if (projIdx >= 0 && projIdx < Main.maxProjectiles)
+                {
+                    Projectile p = Main.projectile[projIdx];
+                    p.hostile = true;
+                    p.friendly = false;
+                    NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, projIdx);
+                }
+            }
+        }
+
+        private void EnforceHandCount(NPC head, int desiredCount)
+        {
+            List<NPC> hands = GetActiveHands(head.whoAmI);
+
+            while (hands.Count > desiredCount)
+            {
+                NPC extra = hands[hands.Count - 1];
+                extra.active = false;
+                SyncNPC(extra.whoAmI, true);
+                hands.RemoveAt(hands.Count - 1);
+            }
+
+            while (hands.Count < desiredCount)
+            {
+                float side = (hands.Count % 2 == 0) ? -1f : 1f;
+                int newHandIdx = NPC.NewNPC(null, (int)head.Center.X + (int)(side * 150f), (int)head.Center.Y, NPCID.SkeletronHand);
+                if (newHandIdx >= 0 && newHandIdx < Main.maxNPCs)
+                {
+                    NPC newHand = Main.npc[newHandIdx];
+                    newHand.ai[0] = side;
+                    newHand.ai[1] = head.whoAmI;
+                    SyncNPC(newHandIdx, true);
+                    hands.Add(newHand);
+                }
+                else break;
             }
         }
 
@@ -723,31 +707,16 @@ namespace ReworkSkeletron
             return idx >= 0 && idx < Main.maxPlayers && Main.player[idx] != null && Main.player[idx].active && !Main.player[idx].dead;
         }
 
-        private Vector2 FindGroundBelow(Vector2 start, float maxDist)
-        {
-            int startTileX = (int)(start.X / 16f);
-            int startTileY = (int)(start.Y / 16f);
-            int maxTiles = (int)(maxDist / 16f);
-
-            for (int y = startTileY; y < Math.Min(Main.maxTilesY - 1, startTileY + maxTiles); y++)
-            {
-                ITile tile = Main.tile[startTileX, y];
-                if (tile != null && tile.active() && (Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]))
-                    return new Vector2(start.X, y * 16f - 24f);
-            }
-            return start + new Vector2(0, 220f);
-        }
-
         private void SpawnDungeonMinion(Vector2 pos, int npcType)
         {
             int idx = NPC.NewNPC(null, (int)pos.X, (int)pos.Y, npcType);
             if (idx >= 0 && idx < Main.maxNPCs)
-                SyncNPC(idx);
+                SyncNPC(idx, true);
         }
 
-        private void SyncNPC(int npcIndex)
+        private void SyncNPC(int npcIndex, bool force = false)
         {
-            if (Main.GameUpdateCount % SyncIntervalTicks == 0)
+            if (force || Main.GameUpdateCount % SyncIntervalTicks == 0)
             {
                 Main.npc[npcIndex].netUpdate = true;
                 NetMessage.SendData((int)PacketTypes.NpcUpdate, -1, -1, null, npcIndex);
