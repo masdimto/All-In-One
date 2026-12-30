@@ -119,7 +119,7 @@ namespace ReworkQueenBee
 
                 if (beeIdx >= 0 && beeIdx < Main.maxNPCs)
                 {
-                    Main.npc[beeIdx].velocity = new Vector2(Main.rand.NextFloat(-4f, 4f), Main.rand.NextFloat(-4f, 4f));
+                    Main.npc[beeIdx].velocity = new Vector2(Main.rand.Next(-40, 41) / 10f, Main.rand.Next(-40, 41) / 10f);
                     NetMessage.SendData(23, -1, -1, null, beeIdx);
                 }
             }
